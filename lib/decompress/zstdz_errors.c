@@ -2,12 +2,14 @@
 #define ZSTD_STATIC_LINKING_ONLY
 #include "../zstdz_errors.h"
 #include "zstd_decompress_internal.h"
+#include "../common/allocations.h"
 #include <stdlib.h>
 #include <string.h>
 
 typedef enum { prefix, header, block_header, payload, checksum, skip } Phase;
 struct ZSTDz_DStream_s {
 	ZSTD_DCtx* ctx;
+	ZSTD_customMem allocator;
 	ZSTDz_ErrorDetail detail;
 	ZSTD_FrameHeader frame;
 	Phase phase;
@@ -147,28 +149,46 @@ static size_t advance(ZSTDz_DStream* s)
 	return ERROR(GENERIC);
 }
 
-ZSTDz_DStream* ZSTDz_createDStream(void)
+static ZSTDz_DStream* create_stream(ZSTD_customMem allocator)
 {
-	ZSTDz_DStream* s=(ZSTDz_DStream*)calloc(1,sizeof(*s));
+	ZSTDz_DStream* s=(ZSTDz_DStream*)ZSTD_customCalloc(sizeof(*s),allocator);
 	if(!s) return NULL;
-	s->ctx=ZSTD_createDCtx();
-	if(!s->ctx) { free(s); return NULL; }
+	s->allocator=allocator;
+	s->ctx=ZSTD_createDCtx_advanced(allocator);
+	if(!s->ctx) { ZSTD_customFree(s,allocator); return NULL; }
 	ZSTDz_resetDStream(s);
 	return s;
 }
+ZSTDz_DStream* ZSTDz_createDStream(void)
+{
+	return create_stream(ZSTD_defaultCMem);
+}
+ZSTDz_DStream* ZSTDz_createDStreamWithAllocator(
+	ZSTDz_AllocFunction allocate, ZSTDz_FreeFunction deallocate, void* opaque)
+{
+	ZSTD_customMem allocator;
+	if(!allocate || !deallocate) return NULL;
+	allocator.customAlloc=allocate; allocator.customFree=deallocate; allocator.opaque=opaque;
+	return create_stream(allocator);
+}
 void ZSTDz_freeDStream(ZSTDz_DStream* s)
 {
-	if(s) { ZSTD_freeDCtx(s->ctx); free(s); }
+	if(s) {
+		ZSTD_customMem const allocator=s->allocator;
+		ZSTD_freeDCtx(s->ctx); ZSTD_customFree(s,allocator);
+	}
 }
 size_t ZSTDz_resetDStream(ZSTDz_DStream* s)
 {
 	ZSTD_DCtx* ctx;
+	ZSTD_customMem allocator;
 	size_t result;
 	if(!s) return ERROR(GENERIC);
 	ctx=s->ctx;
+	allocator=s->allocator;
 	result=ZSTD_DCtx_reset(ctx,ZSTD_reset_session_only);
 	if(ZSTD_isError(result)) return result;
-	memset(s,0,sizeof(*s)); s->ctx=ctx; s->block_type=UINT32_MAX;
+	memset(s,0,sizeof(*s)); s->ctx=ctx; s->allocator=allocator; s->block_type=UINT32_MAX;
 	s->detail.block_index=ZSTDZ_UNKNOWN_INDEX; s->detail.block_type=UINT32_MAX;
 	unit(s,prefix,5);
 	return 0;

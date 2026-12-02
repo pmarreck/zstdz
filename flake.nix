@@ -34,7 +34,9 @@
             # native detection here once shipped AVX-512 to a Zen 2 machine
             # (SIGILL). Hot paths keep their speed via zstd's runtime BMI2
             # dispatch. Guarded by checks.isa-baseline.
-            zig build -Doptimize=ReleaseFast -Dcpu=baseline
+            zig_jobs=()
+            if [ "''${NIX_BUILD_CORES:-0}" -gt 0 ]; then zig_jobs=(-j"$NIX_BUILD_CORES"); fi
+            zig build "''${zig_jobs[@]}" -Doptimize=ReleaseFast -Dcpu=baseline
           '';
 
           installPhase = ''
@@ -45,6 +47,40 @@
         };
 
         checks = {
+          cross = pkgs.runCommand "zstdz-cross-check" {
+            nativeBuildInputs = [ zig ];
+            src = ./.;
+          } ''
+            cp -r --no-preserve=mode $src source
+            cd source
+            export ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig-global
+            zig_jobs=()
+            if [ "''${NIX_BUILD_CORES:-0}" -gt 0 ]; then zig_jobs=(-j"$NIX_BUILD_CORES"); fi
+            for target in aarch64-linux aarch64-macos x86_64-windows aarch64-windows wasm32-freestanding; do
+              echo "Cross-building $target (compile only)"
+              zig build "''${zig_jobs[@]}" -Dtarget=$target -Dcpu=baseline -Doptimize=ReleaseFast --prefix "$TMPDIR/$target"
+            done
+            echo passed > $out
+          '';
+          allocations = pkgs.runCommand "zstdz-allocation-check" {
+            nativeBuildInputs = [ pkgs.stdenv.cc ];
+            src = ./.;
+          } ''
+            cp -r --no-preserve=mode $src source
+            cd source
+            cc -std=c99 -Wall -Wextra -Werror -O2 ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "-no-pie"} \
+              -I${self.packages.${system}.default}/include tests/telemetry/allocations.c \
+              ${self.packages.${system}.default}/lib/libzstd.a -pthread -o allocations-abi
+            ./allocations-abi
+            # A separately compiled public-ABI consumer, plus sanitization of
+            # the new wrapper. The upstream archive is not instrumented.
+            cc -std=c99 -Wall -Wextra -Werror -g -fsanitize=address,undefined ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "-no-pie"} \
+              -I${self.packages.${system}.default}/include -Ilib \
+              tests/telemetry/allocations.c lib/decompress/zstdz_errors.c \
+              ${self.packages.${system}.default}/lib/libzstd.a -pthread -o allocations
+            ./allocations
+            echo passed > $out
+          '';
           default = pkgs.stdenv.mkDerivation {
             pname = "zstdz-check";
             version = "1.6.0";
@@ -60,13 +96,15 @@
               export ZIG_GLOBAL_CACHE_DIR=$ZIG_CACHE
               export ZIG_LOCAL_CACHE_DIR=$ZIG_CACHE/local
               mkdir -p $ZIG_LOCAL_CACHE_DIR
+              zig_jobs=()
+              if [ "''${NIX_BUILD_CORES:-0}" -gt 0 ]; then zig_jobs=(-j"$NIX_BUILD_CORES"); fi
 
               # First, build everything without running tests so the test_*
               # artifacts land in .zig-cache. Then patchelf them so the FHS
               # interpreter path doesn't break exec inside the Nix sandbox.
               # Finally, re-run `zig build test` which reuses the cached and
               # now-patched binaries.
-              zig build build_tests -Doptimize=ReleaseFast -Dcpu=baseline --cache-dir $ZIG_LOCAL_CACHE_DIR
+              zig build build_tests "''${zig_jobs[@]}" -Doptimize=ReleaseSafe -Dcpu=baseline --cache-dir $ZIG_LOCAL_CACHE_DIR
               ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               DL="$(cat ${pkgs.stdenv.cc}/nix-support/dynamic-linker)"
               for f in $(find $ZIG_LOCAL_CACHE_DIR -type f -perm -u+x -name 'test_*'); do
@@ -74,7 +112,7 @@
               done
               patchelf --set-interpreter "$DL" zig-out/bin/test_error_telemetry
               ''}
-              zig build test -Doptimize=ReleaseFast -Dcpu=baseline --cache-dir $ZIG_LOCAL_CACHE_DIR
+              zig build test "''${zig_jobs[@]}" -Doptimize=ReleaseSafe -Dcpu=baseline --cache-dir $ZIG_LOCAL_CACHE_DIR
               python3 tests/telemetry/differential.py --diagnostic zig-out/bin/test_error_telemetry --oracle zstd
               python3 tests/telemetry/differential.py --stream --diagnostic zig-out/bin/test_error_telemetry --oracle zstd
             '';

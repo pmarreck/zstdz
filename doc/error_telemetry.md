@@ -24,6 +24,61 @@ Include `zstdz_errors.h`, or use `@import("zstd").c` from Zig.
 6. Free with `ZSTDz_freeDStream()`. To reuse, `ZSTDz_resetDStream()` clears offsets
    and telemetry and applies upstream's session-only reset, preserving settings.
 
+### Per-stream allocation control
+
+`ZSTDz_createDStreamWithAllocator(allocate, deallocate, opaque)` lets a caller
+budget or refuse allocations for one stream. This is a production allocator
+interface, not a global test switch. The default `ZSTDz_createDStream()` keeps
+its normal allocation behavior. Both callbacks are required; either missing
+callback returns NULL without allocating. The opaque state may itself be NULL.
+
+```c
+void* allocate(void* opaque, size_t bytes);
+void deallocate(void* opaque, void* address);
+```
+
+The allocator must return malloc-aligned storage for at least the requested
+number of bytes, or NULL to refuse. Storage need not be zeroed. The same pair
+and opaque value own the wrapper, upstream context, internal streaming buffers,
+and dictionaries loaded into that context. External input/output buffers and
+externally created referenced dictionaries remain the caller's responsibility.
+The callbacks and opaque state must remain valid until destruction completes,
+including cleanup if construction fails. Successful allocations are released
+exactly once; deallocation does not receive NULL. No exceptions, unwinding, or
+reentry into the same stream may cross the callbacks.
+
+Reset preserves the allocator, parameters, and dictionaries. It may retain
+upstream buffers, so reset is not a promise to release memory. Separate streams
+have independent allocators. As with the underlying context, one stream needs
+external synchronization for concurrent use; callers sharing opaque state
+between streams must synchronize that state themselves.
+
+Constructor refusal returns NULL. A decode-time refusal returns the normal
+`ZSTD_error_memory_allocation` error and `ZSTDz_resource` detail, sticky until
+reset. This is an inability to complete validation, not evidence of corruption.
+Errors from configuration functions on the borrowed context must be checked
+directly; those calls do not populate stream telemetry. `ZSTDz_diagnose()` keeps
+its existing default-allocator behavior. The callback interface sets no built-in
+byte cap: the caller can enforce a cap or fail a particular allocation in its
+opaque state, without affecting other streams.
+
+`tests/telemetry/allocations.c` is a separate public-ABI consumer. It first
+discovers allocation counts for valid unknown-size frames with growing windows,
+then refuses each constructor and decode allocation. Its pointer ledger checks
+ownership, double-free, leaks, reset after refusal, and interleaved independent
+streams. Clean, byte-mutated, and truncated controls compare output, errors,
+and every detail field against the default constructor. Dictionary allocation
+refusals and NULL-callback guards are also checked. The Nix allocation check
+runs against the installed archive, then repeats with ASan/UBSan on the wrapper
+and consumer; the upstream archive is not instrumented.
+
+Run the complete required local checks with `./test`. It uses Nix check
+derivations and requests rebuilding them, so a cached success cannot substitute
+for execution during the current invocation. The allocation check is also an
+explicit exact-commit CI target.
+The cross check builds ARM Linux/macOS, x86/ARM Windows, and freestanding Wasm
+archives. Those are compile checks, not native runtime or ARM ISA qualification.
+
 For example, the decode/error part of a Zig input loop becomes:
 
 ```zig

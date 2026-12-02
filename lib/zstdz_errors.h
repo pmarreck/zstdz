@@ -41,6 +41,17 @@ typedef struct {
 typedef struct ZSTDz_DStream_s ZSTDz_DStream;
 /* Each tracker owns one upstream context. No caller input is retained. */
 ZSTDLIB_API ZSTDz_DStream* ZSTDz_createDStream(void);
+typedef void* (*ZSTDz_AllocFunction)(void* opaque, size_t size);
+typedef void (*ZSTDz_FreeFunction)(void* opaque, void* address);
+/* Per-stream allocator: both callbacks are required; opaque may be NULL.
+ * Allocation returns malloc-aligned storage of at least size bytes, or NULL.
+ * Free receives each successful allocation once, with the same opaque value.
+ * Callbacks and opaque must remain valid until freeDStream returns, including
+ * constructor failure cleanup. They must not unwind or reenter this stream.
+ * Reset preserves the allocator. No global allocator state is modified.
+ * NULL means invalid callbacks or constructor allocation failure. */
+ZSTDLIB_API ZSTDz_DStream* ZSTDz_createDStreamWithAllocator(
+	ZSTDz_AllocFunction allocate, ZSTDz_FreeFunction deallocate, void* opaque);
 ZSTDLIB_API void ZSTDz_freeDStream(ZSTDz_DStream* stream);
 /* Reset offsets and telemetry; underlying session reset preserves parameters/dictionaries. */
 ZSTDLIB_API size_t ZSTDz_resetDStream(ZSTDz_DStream* stream);

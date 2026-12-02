@@ -12,4 +12,6 @@ annotate=[
 	lib/zstdz_errors.h = Experimental C ABI for bounded in-stream corruption diagnostics
 	tests/golden-decompression-errors = Corrupt .zst fixtures that must be rejected cleanly; sample_corrupt_{1..5}.zst are the 2026-07-06 SIGILL repro corpus from validate_gui
 	tests/telemetry = Structural telemetry tests and independent stock-zstd verdict comparison
+	tests/telemetry/allocations.c = Public-ABI allocation refusal sweep, ownership ledger, and control comparisons
+	test = Complete Nix checks with forced execution rather than cached success
 ]

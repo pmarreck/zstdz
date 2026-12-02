@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Rebuild check derivations so cached success cannot replace this test run.
+set -u
+cd -- "$(dirname -- "$0")" || exit 1
+system=$(nix eval --impure --raw --expr builtins.currentSystem) || exit 1
+targets=(".#checks.$system.default" ".#checks.$system.allocations")
+if [ "$system" = x86_64-linux ]; then targets+=(".#checks.$system.isa-baseline"); fi
+# --rebuild requires realized outputs. Prepare those and the compile-only matrix
+# first, then force behavioral/static checks to run even on a warm store.
+nix build "${targets[@]}" ".#checks.$system.cross" --out-link result-test-build --max-jobs 1 --cores 4 -L || exit 1
+exec nix build "${targets[@]}" --rebuild --out-link result-tests --max-jobs 1 --cores 4 -L

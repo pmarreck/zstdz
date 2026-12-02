@@ -1,3 +1,5 @@
 packages.x86_64-linux.default
 checks.x86_64-linux.default
+checks.x86_64-linux.allocations
+checks.x86_64-linux.cross
 checks.x86_64-linux.isa-baseline
